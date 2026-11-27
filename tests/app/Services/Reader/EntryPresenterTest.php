@@ -23,4 +23,16 @@ final class EntryPresenterTest extends TestCase {
 		self::assertFalse($summary['starred']);
 		self::assertArrayNotHasKey('content', $summary);
 	}
+
+	public function testSummaryExtractsSafeThumbnailAndDecodesUniqueTags(): void {
+		$entry = new FreshRSS_Entry(title: 'Story', tags: ['Tech &amp; Web', 'RSS', 'RSS']);
+		$entry->_attribute('thumbnail', ['url' => 'https://example.org/cover.jpg?a=1&amp;b=2']);
+		$summary = EntryPresenter::summary($entry);
+		self::assertSame('https://example.org/cover.jpg?a=1&b=2', $summary['thumbnail']);
+		self::assertSame(['Tech & Web', 'RSS'], $summary['tags']);
+
+		$unsafe = new FreshRSS_Entry(title: 'Unsafe');
+		$unsafe->_attribute('thumbnail', ['url' => 'javascript:alert(1)']);
+		self::assertSame('', EntryPresenter::summary($unsafe)['thumbnail']);
+	}
 }

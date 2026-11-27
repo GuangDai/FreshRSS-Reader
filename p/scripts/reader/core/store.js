@@ -55,6 +55,10 @@ export class ReaderStore extends EventTarget {
 		this.feedRevision = 0;
 		this.feedSettingsEpoch = 0;
 		this.categories = [];
+		this.tags = [];
+		this.queries = [];
+		this.importantUnread = 0;
+		this.actualizing = false;
 		this.query = { get: 'a', filter: 'all', search: '' };
 		this.cursor = '';
 		this.next = null;
@@ -98,7 +102,7 @@ export class ReaderStore extends EventTarget {
 			this.writeRequests.clear(); this.pending.clear(); this.pendingReads.clear(); this.batchProgress = null;
 			this.loading = false; this.loadingArticle = false; this.next = null; this.history = [];
 			this.items = []; this.article = null; this.selectedId = null;
-			this.feeds = []; this.categories = [];
+			this.feeds = []; this.categories = []; this.tags = []; this.queries = []; this.importantUnread = 0;
 			this.stateOverrides.clear();
 		}
 		this.error = error;
@@ -135,6 +139,9 @@ export class ReaderStore extends EventTarget {
 			} while (this.pendingReads.size || stateEpoch !== this.stateRefreshEpoch + this.feedStateEpoch || settingsEpoch !== this.feedSettingsEpoch);
 			this.feeds = data.feeds;
 			this.categories = data.categories;
+			this.tags = Array.isArray(data.tags) ? data.tags : [];
+			this.queries = Array.isArray(data.queries) ? data.queries : [];
+			this.importantUnread = this.feeds.reduce((total, feed) => total + ((feed.priority ?? 10) >= 20 ? feed.unread : 0), 0);
 			this.feedRevision++;
 			this.emit();
 		})().catch(error => { if (epoch === this.sessionEpoch) throw error; }).finally(() => {
@@ -163,6 +170,7 @@ export class ReaderStore extends EventTarget {
 			// A deliberate filter choice replaces an inherited legacy state, including when restoring history.
 			if (Object.hasOwn(query, 'filter') && !Object.hasOwn(query, 'state')) delete this.query.state;
 			this.query = { ...this.query, ...query };
+			if (this.query.order !== 'ASC') delete this.query.order;
 			this.history = [];
 			this.cursor = ''; this.next = null;
 			this.items = [];
@@ -390,7 +398,11 @@ export class ReaderStore extends EventTarget {
 		this.error = null;
 		this.retry = null;
 		this.applyState(id, { [field]: value });
-		if (feed && delta) { feed.unread = Math.max(0, feed.unread + delta); this.feedRevision++; }
+		if (feed && delta) {
+			feed.unread = Math.max(0, feed.unread + delta);
+			if ((feed.priority ?? 10) >= 20) this.importantUnread = Math.max(0, this.importantUnread + delta);
+			this.feedRevision++;
+		}
 		this.emit();
 		try {
 			const data = await this.api.request('state', {}, { body: { id, [field]: value }, signal: request.signal });
@@ -399,7 +411,11 @@ export class ReaderStore extends EventTarget {
 		} catch (error) {
 			if (epoch !== this.sessionEpoch) return;
 			this.applyState(id, { [field]: before });
-			if (feed && delta) { feed.unread = Math.max(0, feed.unread - delta); this.feedRevision++; }
+			if (feed && delta) {
+				feed.unread = Math.max(0, feed.unread - delta);
+				if ((feed.priority ?? 10) >= 20) this.importantUnread = Math.max(0, this.importantUnread - delta);
+				this.feedRevision++;
+			}
 			this.reportError(error, () => this.changeState(id, field, value), 'state');
 		} finally {
 			this.writeRequests.delete(request);
@@ -488,5 +504,66 @@ export class ReaderStore extends EventTarget {
 			await Promise.all([this.feedsRefresh(), this.list(null, this.cursor).then(loaded => loaded && this.restoreRange(count)),
 				selected ? this.open(selected) : Promise.resolve()]);
 		} catch (error) { if (epoch === this.sessionEpoch) this.reportError(error); }
+	}
+
+	async actualize(feedId = 0) {
+		if (this.csrfInvalid || this.actualizing) return null;
+		const epoch = this.sessionEpoch;
+		this.actualizing = true;
+		this.emit();
+		try {
+			const data = await this.api.request('actualize', {}, { body: { feedId } });
+			if (epoch !== this.sessionEpoch) return null;
+			await Promise.all([this.feedsRefresh(), this.list(null, '')]);
+			return data;
+		} catch (error) {
+			if (epoch === this.sessionEpoch) this.reportError(error);
+			return null;
+		} finally {
+			if (epoch === this.sessionEpoch) { this.actualizing = false; this.emit(); }
+		}
+	}
+
+	async markStreamRead({ get = this.query.get, search = this.query.search, maxAgeSeconds = 0 } = {}) {
+		if (this.csrfInvalid) return false;
+		const epoch = this.sessionEpoch;
+		const idMax = this.query.order === 'ASC' ? '0' : (this.items[0]?.id || '0');
+		try {
+			await this.api.request('streamRead', {}, { body: { get, search, idMax, maxAgeSeconds } });
+			if (epoch !== this.sessionEpoch) return false;
+			this.stateRefreshEpoch++;
+			this.stateOverrides.clear();
+			this.clearContent();
+			await Promise.all([this.feedsRefresh(), this.list(null, '')]);
+			return true;
+		} catch (error) {
+			if (epoch === this.sessionEpoch) this.reportError(error);
+			return false;
+		}
+	}
+
+	async toggleEntryLabel(id, { tagId = null, name = null, checked }) {
+		if (this.csrfInvalid) return null;
+		const epoch = this.sessionEpoch;
+		const body = tagId !== null ? { id, tagId, checked } : { id, name, checked };
+		const data = await this.api.request('entryLabels', {}, { body });
+		if (epoch !== this.sessionEpoch) return null;
+		if (this.article?.id === id) this.article = { ...this.article, labels: data.labels };
+		const cached = this.cache.get(id);
+		if (cached) cached.labels = data.labels;
+		this.tags = data.tags;
+		this.feedRevision++;
+		this.emit();
+		return data;
+	}
+
+	async saveQuery(payload) {
+		if (this.csrfInvalid) return null;
+		const epoch = this.sessionEpoch;
+		const data = await this.api.request('savedQuery', {}, { body: payload });
+		if (epoch !== this.sessionEpoch) return null;
+		this.queries = data.queries;
+		this.emit();
+		return data.queries;
 	}
 }

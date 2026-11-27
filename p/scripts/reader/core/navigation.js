@@ -17,6 +17,7 @@ function snapshot(value = {}) {
 			get: typeof query.get === 'string' ? query.get : 'a',
 			filter: typeof query.filter === 'string' ? query.filter : 'all',
 			search: typeof query.search === 'string' ? query.search : '',
+			...(query.order === 'ASC' ? { order: 'ASC' } : {}),
 			...(validReadingState(query.state) ? { state: query.state } : {}),
 		},
 		cursor: typeof value.cursor === 'string' ? value.cursor : '',
@@ -70,9 +71,10 @@ export class ReaderNavigation {
 		}
 		const value = snapshot(initial);
 		const params = new URL(this.location.href).searchParams;
-		for (const key of ['get', 'filter', 'search']) {
+		for (const key of ['get', 'filter', 'search', 'order']) {
 			if (params.has(key)) value.query[key] = params.get(key);
 		}
+		if (value.query.order !== 'ASC') delete value.query.order;
 		if (params.has('filter')) delete value.query.state;
 		else if (params.has('state')) {
 			const state = Number(params.get('state'));

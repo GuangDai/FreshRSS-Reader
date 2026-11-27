@@ -25,6 +25,7 @@ final class ApiContract {
 			'index' => ['GET'], 'capabilities' => ['GET'], 'schema' => ['GET'], 'scheduler' => ['GET', 'POST'],
 			'accountSettings' => ['GET', 'POST'], 'storage' => ['GET'], 'backupPolicy' => ['GET', 'POST'],
 			'feeds' => ['GET'], 'items' => ['GET'], 'article' => ['GET'], 'state' => ['POST'], 'batch' => ['POST'],
+			'streamRead' => ['POST'], 'actualize' => ['POST'], 'entryLabels' => ['POST'], 'savedQuery' => ['POST'],
 			'categories' => ['GET', 'POST'], 'feedUpdate' => ['POST'], 'feedBatch' => ['POST'], 'subscriptionBatch' => ['POST'], 'export' => ['GET'],
 			'rulePreview' => ['POST'], 'extractionPreview' => ['POST'], 'preferences' => ['GET', 'POST'],
 			'limits' => ['POST'], 'extensionConfig' => ['GET', 'POST'], 'extensionBatch' => ['POST'],
@@ -39,7 +40,7 @@ final class ApiContract {
 
 	/** @param array<string,mixed> $params
 	 * @param array<string,int> $readerLimits
-	 * @return array{type:'a'|'A'|'s'|'i'|'f'|'c'|'t'|'T'|'Z',id:int,state:int,idMax:numeric-string,limit:int,search:string,exhausted:bool}
+	 * @return array{type:'a'|'A'|'c'|'f'|'i'|'s'|'t'|'T'|'Z',id:int,state:int,idMax:numeric-string,continuationId:numeric-string,order:'ASC'|'DESC',limit:int,search:string,exhausted:bool}
 	 * @throws ApiException
 	 */
 	public static function listing(array $params, array $readerLimits): array {
@@ -74,6 +75,11 @@ final class ApiContract {
 				throw new ApiException('invalid_state');
 			}
 		}
+		$order = $params['order'] ?? 'DESC';
+		$order = $order === '' ? 'DESC' : $order;
+		if (!is_string($order) || !in_array($order, ['ASC', 'DESC'], true)) {
+			throw new ApiException('invalid_order');
+		}
 		$cursor = $params['cursor'] ?? '';
 		if (!is_string($cursor) || ($cursor !== '' && EntryPresenter::entryId($cursor) === null)) {
 			throw new ApiException('invalid_cursor');
@@ -92,10 +98,21 @@ final class ApiContract {
 		if (mb_strlen($search, 'UTF-8') > $readerLimits['max_search_chars']) {
 			throw new ApiException('search_too_long', details: ['max' => $readerLimits['max_search_chars']]);
 		}
-		/** @var numeric-string $idMax */
-		$idMax = $cursor === '' ? '0' : gmp_strval(gmp_sub($cursor, 1));
-		return ['type' => $type, 'id' => $id, 'state' => $state, 'idMax' => $idMax,
-			'limit' => $limit, 'search' => $search, 'exhausted' => $cursor === '1'];
+		if ($order === 'ASC') {
+			$exhausted = $cursor === EntryPresenter::ENTRY_ID_MAX;
+			/** @var numeric-string $idMax */
+			$idMax = '0';
+			/** @var numeric-string $continuationId */
+			$continuationId = $cursor === '' || $exhausted ? '0' : gmp_strval(gmp_add($cursor, 1));
+		} else {
+			$exhausted = $cursor === '1';
+			/** @var numeric-string $idMax */
+			$idMax = $cursor === '' ? '0' : gmp_strval(gmp_sub($cursor, 1));
+			/** @var numeric-string $continuationId */
+			$continuationId = '0';
+		}
+		return ['type' => $type, 'id' => $id, 'state' => $state, 'idMax' => $idMax, 'continuationId' => $continuationId,
+			'order' => $order, 'limit' => $limit, 'search' => $search, 'exhausted' => $exhausted];
 	}
 
 	/** Accept only a positive decimal query integer, without silently accepting booleans or overflowing casts.
@@ -200,6 +217,7 @@ final class ApiContract {
 			'items' => ['GET' => self::object([
 				'get' => ['anyOf' => [['enum' => self::STREAMS], ['type' => 'string', 'pattern' => self::STREAM_PATTERN]], 'default' => 'a'],
 				'filter' => ['enum' => array_keys(self::FILTERS), 'default' => 'all'],
+				'order' => ['enum' => ['DESC', 'ASC'], 'default' => 'DESC'],
 				'state' => ['type' => 'integer', 'minimum' => 1,
 					'maximum' => FreshRSS_Entry::STATE_ANDS | FreshRSS_Entry::STATE_ORS, 'description' => 'Legacy reading state bitmask'],
 				'cursor' => ['anyOf' => [$entryId, ['const' => '']]],
@@ -211,6 +229,28 @@ final class ApiContract {
 			'state' => ['POST' => self::body(['id' => $entryId] + $state, ['id']) + $oneState],
 			'batch' => ['POST' => self::body(['ids' => ['type' => 'array', 'items' => $entryId, 'minItems' => 1,
 				'maxItems' => $apiLimits['maxBatchItems']]] + $state, ['ids']) + $oneState],
+			'streamRead' => ['POST' => self::body([
+				'get' => ['anyOf' => [['enum' => self::STREAMS], ['type' => 'string', 'pattern' => self::STREAM_PATTERN]], 'default' => 'a'],
+				'search' => ['type' => 'string', 'maxLength' => $readerLimits['max_search_chars']],
+				'idMax' => ['anyOf' => [$entryId, ['const' => '0']]],
+				'maxAgeSeconds' => ['type' => 'integer', 'minimum' => 0],
+			])],
+			'actualize' => ['POST' => self::body(['feedId' => ['type' => 'integer', 'minimum' => 0]])],
+			'entryLabels' => ['POST' => self::body([
+				'id' => $entryId,
+				'tagId' => $integerId,
+				'name' => $name,
+				'checked' => $boolean,
+			], ['id', 'checked']) + ['oneOf' => [['required' => ['tagId']], ['required' => ['name']]]]],
+			'savedQuery' => ['POST' => self::body([
+				'action' => ['enum' => ['create', 'delete']],
+				'name' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 200],
+				'get' => ['type' => 'string'],
+				'filter' => ['enum' => array_keys(self::FILTERS)],
+				'search' => ['type' => 'string', 'maxLength' => $readerLimits['max_search_chars']],
+				'order' => ['enum' => ['DESC', 'ASC']],
+				'index' => ['type' => 'integer', 'minimum' => 0],
+			], ['action'])],
 			'categories' => ['POST' => self::body(['id' => $integerId, 'name' => $name], ['name'])],
 			'feedUpdate' => ['POST' => self::body(['id' => $integerId, 'name' => $name, 'categoryId' => $integerId], ['id'])
 				+ ['anyOf' => [['required' => ['name']], ['required' => ['categoryId']]]]],
@@ -244,8 +284,9 @@ final class ApiContract {
 					+ ['additionalProperties' => false]]], ['items'])],
 		];
 		$summaryFields = ['id' => $entryId, 'feedId' => $integerId, 'title' => ['type' => 'string'], 'author' => ['type' => 'string'],
-			'date' => ['type' => 'integer'], 'read' => $boolean, 'starred' => $boolean, 'link' => ['type' => 'string']];
-		$summary = self::object($summaryFields, ['id', 'feedId', 'title', 'author', 'date', 'read', 'starred', 'link']);
+			'date' => ['type' => 'integer'], 'read' => $boolean, 'starred' => $boolean, 'link' => ['type' => 'string'],
+			'thumbnail' => ['type' => 'string'], 'tags' => ['type' => 'array', 'items' => ['type' => 'string']]];
+		$summary = self::object($summaryFields, ['id', 'feedId', 'title', 'author', 'date', 'read', 'starred', 'link', 'thumbnail', 'tags']);
 		$extensionDescription = self::object(['extension' => ['type' => 'string'], 'version' => ['type' => 'string'],
 			'schema' => ['anyOf' => [['type' => 'object'], ['type' => 'array', 'maxItems' => 0]],
 				'description' => 'Plugin-native field specifications; PHP may encode an empty map as []'],
@@ -283,7 +324,14 @@ final class ApiContract {
 				['id', 'feedId', 'title', 'author', 'date', 'read', 'starred', 'link', 'content'])],
 			'state' => ['id' => $entryId] + $state,
 			'batch' => ['ids' => ['type' => 'array', 'items' => $entryId], 'changed' => ['type' => 'integer'], 'atomic' => ['const' => false]],
-			'feeds' => ['categories' => $categoryList, 'feeds' => $feedList],
+			'streamRead' => ['marked' => $boolean],
+			'actualize' => ['updatedFeeds' => ['type' => 'integer'], 'newArticles' => ['type' => 'integer']],
+			'entryLabels' => ['id' => $entryId, 'labels' => ['type' => 'array', 'items' => ['type' => 'object']],
+				'tags' => ['type' => 'array', 'items' => ['type' => 'object']]],
+			'savedQuery' => ['queries' => ['type' => 'array', 'items' => ['type' => 'object']]],
+			'feeds' => ['categories' => $categoryList, 'feeds' => $feedList,
+				'tags' => ['type' => 'array', 'items' => ['type' => 'object']],
+				'queries' => ['type' => 'array', 'items' => ['type' => 'object']]],
 			'categories' => ['category' => ['type' => 'object']],
 			'feedUpdate' => ['id' => $integerId, 'updated' => ['type' => 'array', 'items' => ['type' => 'string']]],
 			'extensionBatch' => ['atomic' => ['const' => true], 'extensions' => ['type' => 'object', 'additionalProperties' => $extensionDescription]],

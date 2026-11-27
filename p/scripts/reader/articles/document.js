@@ -50,7 +50,7 @@ function articleInteractions(channel, parentOrigin) {
 		if (key === ' ' && !event.target.closest('button,[role="button"]')) {
 			event.preventDefault(); scroll(event.shiftKey ? -1 : 1); return;
 		}
-		if (!['j', 'k', 'm', 's', 'escape'].includes(key)) return;
+		if (!['j', 'k', 'n', 'p', 'm', 's', 'v', 'o', 'l', 'r', '/', '?', 'escape'].includes(key)) return;
 		event.preventDefault(); send('key', key);
 	});
 	window.addEventListener('message', event => {
@@ -63,6 +63,10 @@ function articleInteractions(channel, parentOrigin) {
 			if (event.button <= 1 && event.target.closest('#article-title-link')) send('original');
 		});
 	}
+	document.addEventListener('click', event => {
+		const tag = event.target.closest('[data-tag]');
+		if (tag) { event.preventDefault(); send('tag', tag.dataset.tag); }
+	});
 }
 
 /** Untrusted content remains in an opaque frame; CSP permits only our input bridge. */
@@ -72,7 +76,7 @@ export function articleDocument(article, preferences, theme, allowImages = false
 	const template = document.createElement('template');
 	template.innerHTML = article.content;
 	const content = template.content;
-	content.querySelectorAll('iframe,video,audio').forEach(node => {
+	content.querySelectorAll('iframe').forEach(node => {
 		const href = safeLink(node.getAttribute('src') || node.querySelector('source')?.getAttribute('src'));
 		if (href) {
 			const link = document.createElement('a');
@@ -81,7 +85,40 @@ export function articleDocument(article, preferences, theme, allowImages = false
 			node.replaceWith(link);
 		} else node.remove();
 	});
-	content.querySelectorAll('script,style,link,meta,base,object,embed,form,input,button,textarea,select,source').forEach(node => node.remove());
+	const safeMediaSources = new Set();
+	content.querySelectorAll('video,audio').forEach(node => {
+		const direct = safeLink(node.getAttribute('src'));
+		const sources = [...node.querySelectorAll('source')].map(source => ({
+			href: safeLink(source.getAttribute('src')),
+			type: source.getAttribute('type') || '',
+		})).filter(item => Boolean(item.href));
+		const primary = direct || sources[0]?.href;
+		if (!primary) { node.remove(); return; }
+		if (!allowImages) {
+			const link = document.createElement('a');
+			link.href = primary;
+			link.textContent = labels.media || 'Open embedded media';
+			node.replaceWith(link);
+			return;
+		}
+		for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
+		node.setAttribute('controls', '');
+		node.setAttribute('preload', 'metadata');
+		node.setAttribute('referrerpolicy', 'no-referrer');
+		if (direct) node.setAttribute('src', direct);
+		node.replaceChildren();
+		for (const item of sources) {
+			const source = document.createElement('source');
+			source.setAttribute('src', item.href);
+			if (/^[a-z0-9.+/-]{3,64}(?:;\s*codecs=[^;]+)?$/i.test(item.type.trim())) {
+				source.setAttribute('type', item.type.trim());
+			}
+			safeMediaSources.add(source);
+			node.append(source);
+		}
+	});
+	content.querySelectorAll('script,style,link,meta,base,object,embed,form,input,button,textarea,select').forEach(node => node.remove());
+	content.querySelectorAll('source').forEach(node => { if (!safeMediaSources.has(node)) node.remove(); });
 	const removedAttributes = ['style', 'color', 'bgcolor', 'text', 'link', 'vlink', 'alink', 'face', 'srcdoc',
 		'id', 'name', 'srcset', 'poster', 'background', 'nonce'];
 	content.querySelectorAll('*').forEach(node => {
@@ -110,7 +147,8 @@ export function articleDocument(article, preferences, theme, allowImages = false
 	const trusted = interactions && typeof interactions.nonce === 'string' && /^[a-zA-Z0-9+/_=-]{16,256}$/.test(interactions.nonce) &&
 		/^[a-f0-9]{32}$/.test(interactions.channel) && typeof interactions.parentOrigin === 'string';
 	const scriptPolicy = trusted ? `; script-src 'nonce-${interactions.nonce}'; script-src-attr 'none'` : '';
-	const csp = `default-src 'none'; img-src ${allowImages ? 'https: http:' : "'none'"}; style-src 'unsafe-inline'; ` +
+	const mediaPolicy = allowImages ? '; media-src https: http:' : '';
+	const csp = `default-src 'none'; img-src ${allowImages ? 'https: http:' : "'none'"}${mediaPolicy}; style-src 'unsafe-inline'; ` +
 		`base-uri 'none'; form-action 'none'${scriptPolicy}`;
 	const link = safeLink(article.link);
 	const title = link
@@ -122,36 +160,55 @@ export function articleDocument(article, preferences, theme, allowImages = false
 		`(${JSON.stringify(interactions.channel)},${JSON.stringify(interactions.parentOrigin).replaceAll('<', '\\u003c')});</script>`
 		: '';
 	const byline = labels.byline ?? article.author;
-	const metadata = byline ? '<p class="meta">' + escapeHtml(byline) + '</p>' : '';
+	const metadata = byline ? '<p class="meta article-byline">' + escapeHtml(byline) + '</p>' : '';
 	const imageNotice = imagesHiddenByPrivacy
 		? '<p class="meta article-image-notice">' + escapeHtml(labels.imagePrivacy || 'Images are hidden by your privacy settings.') + '</p>'
+		: '';
+	const tags = Array.isArray(article.tags) && article.tags.length
+		? '<footer class="article-tags">' + article.tags.slice(0, 20).map(tag =>
+			`<a href="#" class="article-tag" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</a>`).join('') + '</footer>'
 		: '';
 	return `<!doctype html><html lang="${escapeHtml(language)}" dir="${direction}"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(csp)}">
 <style>html{color-scheme:${palette.dark ? 'dark' : 'light'};background:${palette.surface};color:${palette.text}}
 *{box-sizing:border-box}
-body{margin:0 auto;padding:max(24px,env(safe-area-inset-top)) max(clamp(18px,5vw,48px),env(safe-area-inset-right))
-max(80px,env(safe-area-inset-bottom)) max(clamp(18px,5vw,48px),env(safe-area-inset-left));max-width:${preferences.readingWidth}px;background:${palette.surface};
-color:${palette.text};font:${preferences.fontSize}px/${preferences.lineHeight / 100} ${font};overflow-wrap:anywhere}
-h1{font-size:1.65em;line-height:1.4;letter-spacing:-.03em}
-h1 a{display:inline-block;min-height:44px;color:inherit;text-decoration:none}h1 a:hover{color:${palette.accent};text-decoration:underline}
-h2,h3{line-height:1.5}
-p{margin:1.2em 0}
-a{color:${palette.accent};text-decoration:underline;text-underline-offset:.15em}
-img{max-width:100%;height:auto;border-radius:${palette.radius}}
-figure{margin-inline:0;max-width:100%}
+body{margin:0 auto;padding:max(28px,env(safe-area-inset-top)) max(clamp(18px,5vw,48px),env(safe-area-inset-right))
+max(84px,env(safe-area-inset-bottom)) max(clamp(18px,5vw,48px),env(safe-area-inset-left));max-width:${preferences.readingWidth}px;background:${palette.surface};
+color:${palette.text};font:${preferences.fontSize}px/${preferences.lineHeight / 100} ${font};overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}
+h1{margin:0 0 .45em;font-size:1.65em;line-height:1.38;letter-spacing:-.03em;text-wrap:balance}
+h1 a{display:inline-block;min-width:44px;min-height:44px;color:inherit;text-decoration:none;transition:color 140ms ease}
+@media(hover:hover){h1 a:hover{color:${palette.accent};text-decoration:underline;text-underline-offset:.12em}}
+h2,h3{margin:1.6em 0 .6em;line-height:1.45;letter-spacing:-.015em}
+p{margin:1.15em 0}
+a{color:${palette.accent};text-decoration:underline;text-underline-offset:.18em;text-decoration-thickness:1px}
+img{display:block;max-width:100%;height:auto;margin:1.3em auto;border-radius:${palette.radius}}
+audio,video{display:block;width:100%;max-width:100%;margin:1.4em 0;border-radius:${palette.radius};background:${palette.subtle}}
+figure{margin:1.4em 0;max-width:100%}
+figure img{margin:0 auto .6em}
+figcaption{text-align:center;line-height:1.5}
+code{padding:.14em .4em;background:${palette.subtle};border-radius:4px;font-size:.86em;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 pre{padding:16px;background:${palette.subtle};color:${palette.text};border:1px solid ${palette.line};border-radius:${palette.radius};
-overflow:auto;white-space:pre;overflow-wrap:normal;font-size:.85em}
-blockquote{margin-inline:0;padding-inline:20px;border-inline-start:3px solid ${palette.accent}}
-table{display:block;max-width:100%;overflow:auto;border-collapse:collapse}
+overflow:auto;white-space:pre;overflow-wrap:normal;font-size:.85em;line-height:1.55}
+pre code{padding:0;background:transparent;border-radius:0;font-size:1em}
+blockquote{margin:1.3em 0;padding:10px 20px;background:${palette.subtle};border-inline-start:3px solid ${palette.accent};
+border-radius:0 ${palette.radius} ${palette.radius} 0}
+blockquote>p:first-child{margin-top:0}blockquote>p:last-child{margin-bottom:0}
+table{display:block;max-width:100%;margin:1.4em 0;overflow:auto;border-collapse:collapse;font-size:.92em}
 td,th{padding:8px;border:1px solid ${palette.line}}
-th{background:${palette.subtle};color:${palette.text}}
-hr{border:0;border-top:1px solid ${palette.line}}
+th{background:${palette.subtle};color:${palette.text};font-weight:600}
+hr{margin:2em 0;border:0;border-top:1px solid ${palette.line}}
 svg{display:none}
+ul,ol{padding-inline-start:1.5em;margin:1.1em 0}li{margin:.4em 0}
 .meta,figcaption{font-size:.8em;color:${palette.muted}}
+.article-byline{margin:0 0 1.6em;padding-bottom:1.1em;border-bottom:1px solid ${palette.line};line-height:1.5}
+.article-image-notice{padding:10px 14px;background:${palette.subtle};border-radius:${palette.radius};margin-bottom:1.4em}
+.article-tags{margin-top:2.2em;padding-top:1.2em;border-top:1px solid ${palette.line};display:flex;flex-wrap:wrap;gap:8px}
+.article-tag{display:inline-flex;align-items:center;padding:4px 10px;background:${palette.subtle};color:${palette.muted};border:1px solid ${palette.line};
+border-radius:999px;font-size:.78em;text-decoration:none;transition:color 120ms ease,border-color 120ms ease}
+@media(hover:hover){.article-tag:hover{color:${palette.accent};border-color:${palette.accent};text-decoration:none}}
 *:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 @media(max-height:480px){body{padding-top:max(10px,env(safe-area-inset-top))}h1{margin-block:.35em .4em}}
 @media(forced-colors:active){html,body,pre,th{background:Canvas;color:CanvasText}
 .meta,figcaption{color:CanvasText}a{color:LinkText}pre,td,th,hr{border-color:CanvasText}blockquote{border-color:LinkText}}
-</style></head><body dir="auto"><h1>${title}</h1>${metadata}${imageNotice}${template.innerHTML}${script}</body></html>`;
+</style></head><body dir="auto"><h1>${title}</h1>${metadata}${imageNotice}${template.innerHTML}${tags}${script}</body></html>`;
 }

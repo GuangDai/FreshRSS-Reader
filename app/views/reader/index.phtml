@@ -53,14 +53,23 @@
 	<a class="skip-link" href="#article-list" data-i18n="skipToArticles"><?= $readerText('跳到文章列表', 'Skip to articles') ?></a>
 	<div class="reader-shell">
 		<aside class="sidebar" id="reader-sidebar">
-			<a class="brand" href="./"><span class="brand-mark reader-icon icon-rss" aria-hidden="true"></span> FreshRSS</a>
+			<a class="brand" href="./"><span class="brand-badge" aria-hidden="true"><span class="brand-mark reader-icon icon-rss"></span></span> FreshRSS</a>
 			<nav class="primary-nav" data-title="readingNavigation" aria-label="<?= $readerText('阅读导航', 'Reading navigation') ?>">
 				<button type="button" data-filter="all"><span class="reader-icon icon-all" aria-hidden="true"></span><span data-i18n="all"><?= $readerText('全部文章', 'All articles') ?></span></button>
 				<button type="button" data-filter="unread"><span class="reader-icon icon-unread" aria-hidden="true"></span><span data-i18n="unread"><?= $readerText('未读', 'Unread') ?></span><span id="total-unread" class="count"></span></button>
 				<button type="button" data-filter="starred"><span class="reader-icon icon-star" aria-hidden="true"></span><span data-i18n="starred"><?= $readerText('收藏', 'Starred') ?></span></button>
+				<button type="button" id="stream-important" data-stream="i"><span class="reader-icon icon-important" aria-hidden="true"></span><span data-i18n="important"><?= $readerText('重要订阅', 'Important') ?></span><span id="important-unread" class="count" hidden></span></button>
 			</nav>
-			<div class="subscriptions-heading"><button type="button" id="all-subscriptions" data-i18n="allSubscriptions"><?= $readerText('全部订阅', 'All subscriptions') ?></button><a href="./?view=settings&amp;section=subscriptions" data-open-settings="subscriptions" data-title="manageFeeds" data-i18n="manageFeeds"><?= $readerText('管理', 'Manage') ?></a></div>
-			<input type="search" id="feed-search" data-placeholder="feedSearch" aria-label="<?= $readerText('筛选订阅', 'Filter subscriptions') ?>" placeholder="<?= $readerText('筛选订阅', 'Filter subscriptions') ?>" autocomplete="off" />
+			<section id="label-section" class="sidebar-section" hidden>
+				<div class="sidebar-section-heading"><button type="button" id="all-labels" data-i18n="myLabels"><?= $readerText('我的标签', 'My labels') ?></button></div>
+				<nav id="label-tree" class="label-tree" aria-label="<?= $readerText('我的标签', 'My labels') ?>"></nav>
+			</section>
+			<section id="query-section" class="sidebar-section" hidden>
+				<div class="sidebar-section-heading"><span data-i18n="savedSearches"><?= $readerText('已保存查询', 'Saved searches') ?></span></div>
+				<nav id="query-list" class="query-list" aria-label="<?= $readerText('已保存查询', 'Saved searches') ?>"></nav>
+			</section>
+			<div class="subscriptions-heading"><button type="button" id="all-subscriptions" data-i18n="allSubscriptions"><?= $readerText('全部订阅', 'All subscriptions') ?></button><div class="subscriptions-actions"><button type="button" id="toggle-hide-read" data-title="hideReadFeeds" aria-pressed="false" aria-label="<?= $readerText('仅看未读订阅', 'Unread feeds only') ?>"><span class="reader-icon icon-unread" aria-hidden="true"></span></button><button type="button" id="quick-add-feed" data-title="addSubscription" aria-label="<?= $readerText('添加订阅', 'Add subscription') ?>"><span class="reader-icon icon-add" aria-hidden="true"></span></button><a href="./?view=settings&amp;section=subscriptions" data-open-settings="subscriptions" data-title="manageFeeds" data-i18n="manageFeeds"><?= $readerText('管理', 'Manage') ?></a></div></div>
+			<div class="search-field"><span class="reader-icon icon-search" aria-hidden="true"></span><input type="search" id="feed-search" data-placeholder="feedSearch" aria-label="<?= $readerText('筛选订阅', 'Filter subscriptions') ?>" placeholder="<?= $readerText('筛选订阅', 'Filter subscriptions') ?>" autocomplete="off" /></div>
 			<nav id="feed-tree" class="feed-tree" aria-label="Subscriptions"></nav>
 		</aside>
 		<button type="button" class="sidebar-backdrop" id="close-sidebar" aria-label="<?= $readerText('关闭导航', 'Close navigation') ?>" hidden></button>
@@ -68,10 +77,22 @@
 			<header class="toolbar">
 				<button type="button" id="toggle-sidebar" class="mobile-menu" data-title="navigation" aria-label="<?= $readerText('打开导航', 'Navigation') ?>" aria-controls="reader-sidebar" aria-expanded="false"><span class="reader-icon icon-all" aria-hidden="true"></span></button>
 				<div class="view-heading"><h1 id="view-title" data-i18n="all"><?= $readerText('全部文章', 'All articles') ?></h1><span id="page-summary" role="status"></span></div>
-				<form role="search" id="article-search"><input type="search" name="search" data-placeholder="search" aria-label="<?= $readerText('搜索文章', 'Search articles') ?>" placeholder="<?= $readerText('搜索文章', 'Search articles') ?>" autocomplete="off" /></form>
+				<form role="search" id="article-search" class="search-field"><span class="reader-icon icon-search" aria-hidden="true"></span><input type="search" name="search" data-placeholder="search" aria-label="<?= $readerText('搜索文章', 'Search articles') ?>" placeholder="<?= $readerText('搜索文章', 'Search articles') ?>" autocomplete="off" /><kbd aria-hidden="true">/</kbd><button type="button" id="save-search-query" data-title="saveCurrentSearch" aria-label="<?= $readerText('保存当前搜索', 'Save current search') ?>" hidden><span class="reader-icon icon-bookmark-add" aria-hidden="true"></span></button></form>
 				<select id="quick-layout" data-title="layout" aria-label="<?= $readerText('布局', 'Layout') ?>">
 					<option value="split" data-i18n="split"<?= $appearance['layout'] === 'split' ? ' selected' : '' ?>><?= $readerText('双栏阅读', 'Split view') ?></option><option value="list" data-i18n="list"<?= $appearance['layout'] === 'list' ? ' selected' : '' ?>><?= $readerText('文章列表', 'List') ?></option><option value="cards" data-i18n="cards"<?= $appearance['layout'] === 'cards' ? ' selected' : '' ?>><?= $readerText('卡片网格', 'Cards') ?></option>
 				</select>
+				<div class="toolbar-actions">
+					<button type="button" id="sort-order" data-title="sortNewest" aria-pressed="false" aria-label="<?= $readerText('最新优先', 'Newest first') ?>"><span class="reader-icon icon-sort-down" aria-hidden="true"></span></button>
+					<details id="stream-read-menu" class="toolbar-menu">
+						<summary data-title="markStreamRead" aria-label="<?= $readerText('全部标为已读', 'Mark stream read') ?>"><span class="reader-icon icon-read" aria-hidden="true"></span></summary>
+						<div class="toolbar-popover" role="menu">
+							<button type="button" role="menuitem" data-stream-read="all" data-i18n="markStreamRead"><?= $readerText('全部标为已读', 'Mark stream read') ?></button>
+							<button type="button" role="menuitem" data-stream-read="day" data-i18n="markOlderDay"><?= $readerText('标记 1 天前为已读', 'Mark older than 1 day read') ?></button>
+							<button type="button" role="menuitem" data-stream-read="week" data-i18n="markOlderWeek"><?= $readerText('标记 1 周前为已读', 'Mark older than 1 week read') ?></button>
+						</div>
+					</details>
+					<button type="button" id="actualize-feeds" data-title="fetchFeeds" aria-label="<?= $readerText('抓取新文章', 'Fetch new articles') ?>"><span class="reader-icon icon-actualize" aria-hidden="true"></span></button>
+				</div>
 				<button type="button" id="refresh" data-title="refresh" aria-label="<?= $readerText('刷新文章列表', 'Refresh article list') ?>"><span class="reader-icon icon-refresh" aria-hidden="true"></span></button>
 				<button type="button" id="open-settings" data-title="settings" aria-label="<?= $readerText('设置', 'Settings') ?>" aria-controls="settings-page"><span class="reader-icon icon-settings" aria-hidden="true"></span><span data-i18n="settingsShort"><?= $readerText('设置', 'Settings') ?></span></button>
 				<a id="sign-in" class="reader-sign-in" href="./?c=auth&amp;a=login" data-i18n="signIn" hidden><?= $readerText('登录', 'Sign in') ?></a>
@@ -89,6 +110,18 @@
 					<div class="article-actions" id="article-actions" hidden>
 						<div class="article-header">
 							<button type="button" id="close-article" data-title="close" aria-label="关闭文章"><span class="reader-icon icon-previous" aria-hidden="true"></span></button>
+							<div class="article-utilities">
+								<a id="open-original-link" target="_blank" rel="noopener noreferrer" data-title="openOriginal" aria-label="<?= $readerText('查看原文', 'Open original') ?>" aria-disabled="true" tabindex="-1"><span class="reader-icon icon-link" aria-hidden="true"></span></a>
+								<div class="popover-anchor" id="article-labels-anchor">
+									<button type="button" id="article-labels-button" data-title="labelsAction" aria-label="<?= $readerText('标签', 'Labels') ?>" aria-expanded="false" aria-controls="article-labels-popover"><span class="reader-icon icon-label" aria-hidden="true"></span><span id="article-labels-count" class="utility-badge" hidden></span></button>
+									<div id="article-labels-popover" class="reader-popover" hidden></div>
+								</div>
+								<div class="popover-anchor" id="article-share-anchor">
+									<button type="button" id="article-share-button" data-title="shareAction" aria-label="<?= $readerText('分享', 'Share') ?>" aria-expanded="false" aria-controls="article-share-popover"><span class="reader-icon icon-share" aria-hidden="true"></span></button>
+									<div id="article-share-popover" class="reader-popover" hidden></div>
+								</div>
+								<button type="button" id="open-shortcuts" data-title="shortcutsTitle" aria-label="<?= $readerText('键盘快捷键', 'Keyboard shortcuts') ?>"><span class="reader-icon icon-help" aria-hidden="true"></span></button>
+							</div>
 						</div>
 						<div class="article-navigation" role="group" data-title="articleNavigation">
 							<button type="button" id="previous-article" data-title="previousArticle"><span class="reader-icon icon-previous" aria-hidden="true"></span><span class="action-label" data-i18n="previousArticle">上一篇</span></button>
@@ -103,6 +136,28 @@
 			</div>
 		</main>
 	</div>
+	<div id="feed-context-menu" class="reader-popover context-menu" role="menu" hidden></div>
+	<dialog id="shortcuts-dialog" class="shortcuts-dialog" aria-labelledby="shortcuts-heading">
+		<div class="dialog-heading">
+			<h2 id="shortcuts-heading" data-i18n="shortcutsTitle"><?= $readerText('键盘快捷键', 'Keyboard shortcuts') ?></h2>
+			<button type="button" id="close-shortcuts" data-title="close"><span class="reader-icon icon-close" aria-hidden="true"></span></button>
+		</div>
+		<div class="dialog-body">
+			<dl class="shortcuts-grid">
+				<div><dt data-i18n="shortcutNextPrev"></dt><dd><kbd>J</kbd> <kbd>K</kbd></dd></div>
+				<div><dt data-i18n="shortcutListMove"></dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+				<div><dt data-i18n="shortcutScroll"></dt><dd><kbd>Space</kbd> <kbd>Shift</kbd>+<kbd>Space</kbd></dd></div>
+				<div><dt data-i18n="shortcutRead"></dt><dd><kbd>M</kbd></dd></div>
+				<div><dt data-i18n="shortcutStar"></dt><dd><kbd>S</kbd></dd></div>
+				<div><dt data-i18n="shortcutOriginal"></dt><dd><kbd>V</kbd> / <kbd>O</kbd></dd></div>
+				<div><dt data-i18n="shortcutLabels"></dt><dd><kbd>L</kbd></dd></div>
+				<div><dt data-i18n="shortcutSearch"></dt><dd><kbd>/</kbd></dd></div>
+				<div><dt data-i18n="shortcutRefresh"></dt><dd><kbd>R</kbd></dd></div>
+				<div><dt data-i18n="shortcutHelp"></dt><dd><kbd>?</kbd></dd></div>
+				<div><dt data-i18n="shortcutClose"></dt><dd><kbd>Esc</kbd></dd></div>
+			</dl>
+		</div>
+	</dialog>
 	<main id="settings-page" class="settings-page" aria-labelledby="settings-heading" hidden>
 		<header class="settings-header">
 			<button type="button" id="cancel-settings"><span class="reader-icon icon-previous" aria-hidden="true"></span><span data-i18n="returnReading">返回阅读</span></button>

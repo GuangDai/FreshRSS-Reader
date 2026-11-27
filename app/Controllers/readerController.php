@@ -124,6 +124,10 @@ final class FreshRSS_reader_Controller extends FreshRSS_ActionController {
 			'canManageLimits' => FreshRSS_Auth::hasAccess('admin'),
 			'autoMarkArticle' => !$this->readOnly && (bool)(FreshRSS_Context::userConf()->mark_when['article'] ?? false),
 			'autoMarkSite' => !$this->readOnly && (bool)(FreshRSS_Context::userConf()->mark_when['site'] ?? false),
+			'showFavicons' => (bool)FreshRSS_Context::userConf()->show_favicons,
+			'hideReadFeeds' => (bool)FreshRSS_Context::userConf()->hide_read_feeds,
+			'readingConfirm' => !$this->readOnly && (bool)FreshRSS_Context::userConf()->reading_confirm,
+			'sharing' => $this->readOnly ? [] : self::describeSharing(),
 			'adjustments' => Preferences::preferenceErrors(FreshRSS_Context::userConf()->reader_preferences, $schema),
 			'preferences' => $this->view->readerAppearance,
 			'schema' => $schema,
@@ -469,6 +473,17 @@ final class FreshRSS_reader_Controller extends FreshRSS_ActionController {
 				$category['name'] = html_entity_decode(_t('gen.short.default_category'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
 			}
 		}
+		unset($category);
+		$showFavicons = (bool)FreshRSS_Context::userConf()->show_favicons;
+		$feedObjects = FreshRSS_Factory::createFeedDao()->listFeeds();
+		foreach ($catalog['feeds'] as &$feed) {
+			$feedObj = $feedObjects[$feed['id']] ?? null;
+			$feed['website'] = $feedObj !== null ? html_entity_decode($feedObj->website(), ENT_QUOTES | ENT_HTML5, 'UTF-8') : '';
+			$feed['favicon'] = $showFavicons && $feedObj !== null ? $feedObj->favicon() : '';
+		}
+		unset($feed);
+		$catalog['tags'] = self::describeTags();
+		$catalog['queries'] = $this->readOnly ? [] : self::describeQueries();
 		self::respond($catalog);
 	}
 
@@ -503,7 +518,8 @@ final class FreshRSS_reader_Controller extends FreshRSS_ActionController {
 			}
 			$items = [];
 			foreach (FreshRSS_Factory::createEntryDao()->listSummaries($request['type'], $request['id'], $request['state'],
-				FreshRSS_Context::$search, $request['idMax'], $request['limit'] + 1) as $entry) {
+				FreshRSS_Context::$search, $request['idMax'], $request['limit'] + 1,
+				$request['order'], $request['continuationId']) as $entry) {
 				$items[] = EntryPresenter::summary($entry);
 			}
 		} catch (ApiException $exception) {
@@ -533,7 +549,18 @@ final class FreshRSS_reader_Controller extends FreshRSS_ActionController {
 		if (!($entry instanceof FreshRSS_Entry)) {
 			self::respond(['error' => 'not_found'], 404);
 		}
-		self::respond(['article' => EntryPresenter::summary($entry) + ['content' => $entry->content()]]);
+		$labels = [];
+		if (!$this->readOnly) {
+			foreach (FreshRSS_Factory::createTagDao()->getTagsForEntry($id) as $row) {
+				if (!empty($row['checked'])) {
+					$labels[] = [
+						'id' => (int)$row['id'],
+						'name' => html_entity_decode((string)$row['name'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+					];
+				}
+			}
+		}
+		self::respond(['article' => EntryPresenter::summary($entry) + ['content' => $entry->content(), 'labels' => $labels]]);
 	}
 
 	public function stateAction(): void {
@@ -607,4 +634,300 @@ final class FreshRSS_reader_Controller extends FreshRSS_ActionController {
 			'preferences' => Preferences::preferences(FreshRSS_Context::userConf()->reader_preferences, $schema)]);
 	}
 
+	/** Fetch fresh entries from RSS/Atom feeds via the standard FreshRSS pipeline. */
+	public function actualizeAction(): void {
+		self::requirePost();
+		$params = Minz_Request::params();
+		$feedId = $params['feedId'] ?? 0;
+		if (!is_int($feedId) || $feedId < 0) {
+			self::respond(['error' => 'invalid_id'], 400);
+		}
+		$targetId = $feedId > 0 ? $feedId : null;
+		if ($targetId !== null && FreshRSS_Factory::createFeedDao()->searchById($targetId) === null) {
+			self::respond(['error' => 'not_found'], 404);
+		}
+		$updatedFeeds = 0;
+		$newArticles = 0;
+		ob_start();
+		try {
+			[$updatedFeeds, , $newArticles] = FreshRSS_feed_Controller::actualizeFeedsAndCommit($targetId, maxFeeds: 10);
+		} catch (Throwable $exception) {
+			Minz_Log::error('Reader actualize failed: ' . $exception->getMessage());
+			ob_end_clean();
+			self::respond(['error' => 'actualize_failed'], 500);
+		}
+		ob_end_clean();
+		invalidateHttpCache();
+		self::respond(['updatedFeeds' => (int)$updatedFeeds, 'newArticles' => (int)$newArticles]);
+	}
+
+	/** Mark all matching unread entries in the active scope (or older than a given age) as read. */
+	public function streamReadAction(): void {
+		self::requirePost();
+		$params = Minz_Request::params();
+		$get = $params['get'] ?? 'a';
+		$get = $get === '' ? 'a' : $get;
+		$id = 0;
+		if (!is_string($get)) {
+			self::respond(['error' => 'invalid_stream'], 400);
+		}
+		if (preg_match('/' . ApiContract::STREAM_PATTERN . '/D', $get, $matches)) {
+			$type = $matches[1];
+			$id = filter_var($matches[2], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+			if ($id === false) {
+				self::respond(['error' => 'invalid_stream'], 400);
+			}
+		} elseif (in_array($get, ApiContract::STREAMS, true)) {
+			$type = $get;
+		} else {
+			self::respond(['error' => 'invalid_stream'], 400);
+		}
+		$searchText = $params['search'] ?? '';
+		if (!is_string($searchText) || !mb_check_encoding($searchText, 'UTF-8')) {
+			self::respond(['error' => 'invalid_search'], 400);
+		}
+		$rawIdMax = $params['idMax'] ?? '0';
+		if (!is_string($rawIdMax)) {
+			self::respond(['error' => 'invalid_cursor'], 400);
+		}
+		if ($rawIdMax === '0') {
+			$idMax = '0';
+		} else {
+			$validatedIdMax = EntryPresenter::entryId($rawIdMax);
+			if ($validatedIdMax === null) {
+				self::respond(['error' => 'invalid_cursor'], 400);
+			}
+			$idMax = $validatedIdMax;
+		}
+		$maxAgeSeconds = $params['maxAgeSeconds'] ?? 0;
+		if (!is_int($maxAgeSeconds) || $maxAgeSeconds < 0) {
+			self::respond(['error' => 'invalid_age'], 400);
+		}
+		try {
+			FreshRSS_Context::$search = new FreshRSS_BooleanSearch($searchText);
+			if ($maxAgeSeconds > 0) {
+				$ageFilter = new FreshRSS_Search('');
+				$ageFilter->setMaxPubdate(time() - $maxAgeSeconds);
+				FreshRSS_Context::$search->prepend($ageFilter);
+			}
+		} catch (Minz_BadRequestException $exception) {
+			self::respond(['error' => 'invalid_search', 'fields' => [$exception->getMessage()]], 400);
+		}
+		$entryDAO = FreshRSS_Factory::createEntryDao();
+		$affected = match ($type) {
+			'c' => $entryDAO->markReadCat($id, $idMax,
+				priorityMin: min(FreshRSS_Feed::PRIORITY_CATEGORY, FreshRSS_Context::$search->needVisibility() ?? FreshRSS_Feed::PRIORITY_IMPORTANT),
+				filters: FreshRSS_Context::$search),
+			'f' => $entryDAO->markReadFeed($id, $idMax, FreshRSS_Context::$search),
+			's' => $entryDAO->markReadEntries($idMax, onlyFavorites: true, filters: FreshRSS_Context::$search),
+			'i' => $entryDAO->markReadEntries($idMax, onlyFavorites: false,
+				priorityMin: min(FreshRSS_Feed::PRIORITY_IMPORTANT, FreshRSS_Context::$search->needVisibility() ?? FreshRSS_Feed::PRIORITY_IMPORTANT),
+				filters: FreshRSS_Context::$search),
+			't' => $entryDAO->markReadTag($id, $idMax, FreshRSS_Context::$search),
+			'T' => $entryDAO->markReadTag(0, $idMax, FreshRSS_Context::$search),
+			'A' => $entryDAO->markReadEntries($idMax, onlyFavorites: false,
+				priorityMin: min(FreshRSS_Feed::PRIORITY_CATEGORY, FreshRSS_Context::$search->needVisibility() ?? FreshRSS_Feed::PRIORITY_IMPORTANT),
+				filters: FreshRSS_Context::$search),
+			'Z' => $entryDAO->markReadEntries($idMax, onlyFavorites: false,
+				priorityMin: FreshRSS_Feed::PRIORITY_HIDDEN, filters: FreshRSS_Context::$search),
+			default => $entryDAO->markReadEntries($idMax, onlyFavorites: false,
+				priorityMin: min(FreshRSS_Feed::PRIORITY_MAIN_STREAM, FreshRSS_Context::$search->needVisibility() ?? FreshRSS_Feed::PRIORITY_IMPORTANT),
+				filters: FreshRSS_Context::$search),
+		};
+		if ($affected === false) {
+			self::respond(['error' => 'write_failed'], 500);
+		}
+		invalidateHttpCache();
+		self::respond(['marked' => true]);
+	}
+
+	/** Assign or remove a personal label on an entry, creating a new label when requested by name. */
+	public function entryLabelsAction(): void {
+		self::requirePost();
+		$params = Minz_Request::params();
+		$id = $params['id'] ?? '';
+		if (!is_string($id) || EntryPresenter::entryId($id) === null) {
+			self::respond(['error' => 'invalid_id'], 400);
+		}
+		$checked = $params['checked'] ?? null;
+		if (!is_bool($checked)) {
+			self::respond(['error' => 'invalid_state'], 400);
+		}
+		if (FreshRSS_Factory::createEntryDao()->searchById($id) === null) {
+			self::respond(['error' => 'not_found'], 404);
+		}
+		$tagDAO = FreshRSS_Factory::createTagDao();
+		$tagId = $params['tagId'] ?? null;
+		if ($tagId !== null) {
+			if (!is_int($tagId) || $tagId < 1) {
+				self::respond(['error' => 'invalid_id'], 400);
+			}
+			if ($tagDAO->searchById($tagId) === null) {
+				self::respond(['error' => 'not_found'], 404);
+			}
+		} else {
+			try {
+				$name = NameValidator::validate($params['name'] ?? null);
+			} catch (ApiException $exception) {
+				self::respond(['error' => $exception->getMessage()] + $exception->details, $exception->status);
+			}
+			$existing = $tagDAO->searchByName($name);
+			if ($existing !== null) {
+				$tagId = $existing->id();
+			} else {
+				$created = $tagDAO->addTag(['name' => $name]);
+				if ($created === false) {
+					self::respond(['error' => 'write_failed'], 500);
+				}
+				$tagId = $created;
+			}
+		}
+		if (!$tagDAO->tagEntry($tagId, $id, $checked)) {
+			self::respond(['error' => 'write_failed'], 500);
+		}
+		invalidateHttpCache();
+		$labels = [];
+		foreach ($tagDAO->getTagsForEntry($id) as $row) {
+			if (!empty($row['checked'])) {
+				$labels[] = [
+					'id' => (int)$row['id'],
+					'name' => html_entity_decode((string)$row['name'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+				];
+			}
+		}
+		self::respond(['id' => $id, 'labels' => $labels, 'tags' => self::describeTags()]);
+	}
+
+	/** Save or remove a bookmarked search query in user configuration. */
+	public function savedQueryAction(): void {
+		self::requirePost();
+		$params = Minz_Request::params();
+		$action = $params['action'] ?? null;
+		if (!in_array($action, ['create', 'delete'], true)) {
+			self::respond(['error' => 'invalid_action'], 400);
+		}
+		$conf = FreshRSS_Context::userConf();
+		$categories = FreshRSS_Factory::createCategoryDao()->listCategories();
+		$labels = FreshRSS_Factory::createTagDao()->listTags();
+		if ($action === 'create') {
+			$rawName = $params['name'] ?? '';
+			$name = is_string($rawName) ? trim($rawName) : '';
+			if ($name === '' || mb_strlen($name, 'UTF-8') > 200) {
+				self::respond(['error' => 'invalid_name'], 400);
+			}
+			$get = is_string($params['get'] ?? null) ? $params['get'] : 'a';
+			if ($get !== 'a' && !in_array($get, ApiContract::STREAMS, true) && preg_match('/' . ApiContract::STREAM_PATTERN . '/D', $get) !== 1) {
+				self::respond(['error' => 'invalid_stream'], 400);
+			}
+			$filter = is_string($params['filter'] ?? null) && isset(ApiContract::FILTERS[$params['filter']]) ? $params['filter'] : 'all';
+			$search = is_string($params['search'] ?? null) ? $params['search'] : '';
+			$order = is_string($params['order'] ?? null) && in_array($params['order'], ['ASC', 'DESC'], true) ? $params['order'] : 'DESC';
+			$queryData = [
+				'get' => $get,
+				'search' => $search,
+				'state' => ApiContract::FILTERS[$filter],
+				'order' => $order,
+				'token' => FreshRSS_UserQuery::generateToken($name),
+				'name' => htmlspecialchars($name, ENT_QUOTES, 'UTF-8'),
+			];
+			$queryData['url'] = Minz_Url::display(['params' => [
+				'get' => $get, 'search' => $search, 'state' => $queryData['state'], 'order' => $order,
+			]]);
+			try {
+				$newQuery = (new FreshRSS_UserQuery($queryData, $categories, $labels))->toArray();
+			} catch (Minz_BadRequestException) {
+				self::respond(['error' => 'invalid_search'], 400);
+			}
+			$written = $conf->mutate(static function (array $latest) use ($newQuery): array {
+				$queries = is_array($latest['queries'] ?? null) ? $latest['queries'] : [];
+				$nextId = empty($queries) ? 0 : (max(array_map('intval', array_keys($queries))) + 1);
+				$queries[$nextId] = $newQuery;
+				$latest['queries'] = $queries;
+				return $latest;
+			});
+		} else {
+			$index = $params['index'] ?? null;
+			if (!is_int($index) || $index < 0) {
+				self::respond(['error' => 'invalid_id'], 400);
+			}
+			$written = $conf->mutate(static function (array $latest) use ($index): array {
+				$queries = is_array($latest['queries'] ?? null) ? $latest['queries'] : [];
+				unset($queries[$index]);
+				$latest['queries'] = $queries;
+				return $latest;
+			});
+		}
+		if (!$written) {
+			self::respond(['error' => 'write_failed'], 500);
+		}
+		self::respond(['queries' => self::describeQueries()]);
+	}
+
+	/** @return list<array{id:int,name:string,unread:int}> */
+	private static function describeTags(): array {
+		$result = [];
+		foreach (FreshRSS_Factory::createTagDao()->listTags(precounts: true) as $tag) {
+			$result[] = [
+				'id' => $tag->id(),
+				'name' => html_entity_decode($tag->name(), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+				'unread' => $tag->nbUnread(),
+			];
+		}
+		return $result;
+	}
+
+	/** @return list<array{index:int,name:string,get:string,search:string,state:int,order:string}> */
+	private static function describeQueries(): array {
+		$result = [];
+		$categories = FreshRSS_Factory::createCategoryDao()->listCategories();
+		$labels = FreshRSS_Factory::createTagDao()->listTags();
+		foreach (FreshRSS_Context::userConf()->queries as $index => $rawQuery) {
+			if (!is_array($rawQuery)) {
+				continue;
+			}
+			try {
+				$query = new FreshRSS_UserQuery($rawQuery, $categories, $labels);
+			} catch (Minz_BadRequestException) {
+				continue;
+			}
+			$result[] = [
+				'index' => (int)$index,
+				'name' => html_entity_decode($query->getName(), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+				'get' => $query->getGet() ?: 'a',
+				'search' => html_entity_decode($query->getSearch()->toString(), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+				'state' => $query->getState(),
+				'order' => $query->getOrder() === 'ASC' ? 'ASC' : 'DESC',
+			];
+		}
+		return $result;
+	}
+
+	/** @return list<array{type:string,name:string,method:string,urlTemplate:string}> */
+	private static function describeSharing(): array {
+		$result = [];
+		foreach (FreshRSS_Context::userConf()->sharing as $options) {
+			if (!is_array($options) || !is_string($options['type'] ?? null)) {
+				continue;
+			}
+			$share = FreshRSS_Share::get($options['type']);
+			if ($share === null || $share->method() !== 'GET' || $share->HTMLtag() === 'button') {
+				continue;
+			}
+			$options['id'] = '__ID__';
+			$options['link'] = '__LINK__';
+			$options['title'] = '__TITLE__';
+			$share->update($options);
+			$template = $share->url();
+			if (preg_match('#^https?://#i', $template) !== 1 && !str_starts_with($template, 'mailto:')) {
+				continue;
+			}
+			$result[] = [
+				'type' => $share->type(),
+				'name' => html_entity_decode((string)$share->name(), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+				'method' => $share->method(),
+				'urlTemplate' => $template,
+			];
+		}
+		return $result;
+	}
 }

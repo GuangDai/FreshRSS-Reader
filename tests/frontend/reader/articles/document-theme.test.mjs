@@ -102,7 +102,17 @@ test('the themed document retains language, image restrictions and script-free C
 	assert.ok(blocked.includes('<html lang="zh-CN" dir="rtl">'));
 	assert.ok(blocked.includes('default-src &#39;none&#39;; img-src &#39;none&#39;'));
 	assert.ok(!blocked.includes('script-src'));
-	assert.ok(render({}, {}, true).includes('img-src https: http:'));
+	assert.ok(!blocked.includes('media-src'));
+	const allowed = render({}, {}, true);
+	assert.ok(allowed.includes('img-src https: http:'));
+	assert.ok(allowed.includes('media-src https: http:'));
+});
+
+test('article tags render safely in footer', () => {
+	const document = render({}, {}, false, {}, { ...article, tags: ['rss', 'a<b'] });
+	assert.ok(document.includes('<footer class="article-tags">'));
+	assert.ok(document.includes('data-tag="rss"'));
+	assert.ok(document.includes('data-tag="a&lt;b">#a&lt;b</a>'));
 });
 
 test('the article title links only to an HTTP original and safely escapes its title and address', () => {

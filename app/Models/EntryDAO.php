@@ -1771,12 +1771,15 @@ class FreshRSS_EntryDAO extends Minz_ModelPdo {
 	 * Metadata-only result projection for the independent reader. Full-text search filters may still inspect bodies.
 	 * @param 'a'|'A'|'c'|'f'|'i'|'s'|'S'|'ST'|'t'|'T'|'Z' $type
 	 * @param numeric-string $idMax
+	 * @param 'ASC'|'DESC' $order
+	 * @param numeric-string $continuationId
 	 * @return Traversable<FreshRSS_Entry>
 	 * @throws FreshRSS_EntriesGetter_Exception
 	 */
 	public function listSummaries(string $type = 'a', int $id = 0, int $state = FreshRSS_Entry::STATE_ALL,
-		?FreshRSS_BooleanSearch $filters = null, string $idMax = '0', int $limit = 50): Traversable {
-		$stm = $this->listWhereRaw($type, $id, $state, $filters, id_max: $idMax, limit: $limit, withContent: false);
+		?FreshRSS_BooleanSearch $filters = null, string $idMax = '0', int $limit = 50,
+		string $order = 'DESC', string $continuationId = '0'): Traversable {
+		$stm = $this->listWhereRaw($type, $id, $state, $filters, id_max: $idMax, order: $order, continuation_id: $continuationId, limit: $limit, withContent: false);
 		if ($stm !== false) {
 			while (is_array($row = $stm->fetch(PDO::FETCH_ASSOC))) {
 				/** @var array{id:string,guid:string,title:string,author:string,content:string,link:string,date:int,

@@ -15,6 +15,8 @@ export class FeedTree {
 		this.feedsById = new Map();
 		this.unread = 0;
 		this.search = '';
+		this.hideRead = false;
+		this.showFavicons = true;
 		this.nodeRevision = 0;
 		this.orderedIds = [];
 		this.filteredIds = [];
@@ -82,17 +84,35 @@ export class FeedTree {
 					checkbox.dataset.selectFeed = feed.id;
 					const button = this.element('button', 'feed-button'); button.type = 'button'; button.dataset.feed = feed.id;
 					button.setAttribute('aria-current', 'false');
+					const avatar = this.element('span', 'feed-avatar'); avatar.setAttribute('aria-hidden', 'true');
+					const favicon = this.element('img', 'feed-favicon'); favicon.alt = '';
+					favicon.setAttribute('loading', 'lazy'); favicon.setAttribute('decoding', 'async');
+					if (typeof favicon.addEventListener === 'function') {
+						favicon.addEventListener('error', () => { favicon.hidden = true; });
+					}
+					avatar.append(favicon);
 					const dot = this.element('span', 'feed-dot', '●'); dot.setAttribute('aria-hidden', 'true');
 					const count = this.element('span', 'count');
 					const name = this.element('span', 'feed-name', feed.name);
 					const error = this.element('span', 'feed-error-label sr-only', this.errorLabel); error.hidden = true;
-					button.append(dot, name, error, count);
+					button.append(avatar, dot, name, error, count);
 					row.append(checkbox, button);
-					node = { row, checkbox, button, dot, count, name, error };
+					node = { row, checkbox, button, avatar, favicon, dot, count, name, error, faviconUrl: '' };
 					this.nodes.set(feed.id, node);
 				}
 				if (node.name.textContent !== feed.name) node.name.textContent = feed.name;
-				node.searchName = feed.name.toLocaleLowerCase(); node.categoryId = feed.categoryId;
+				node.searchName = feed.name.toLocaleLowerCase(); node.categoryId = feed.categoryId; node.unread = feed.unread;
+				const tone = String(feed.id % 8);
+				if (node.avatar.dataset.tone !== tone) node.avatar.dataset.tone = tone;
+				const initial = Array.from((feed.name || '').trim())[0] || 'R';
+				if (node.avatar.dataset.initial !== initial) node.avatar.dataset.initial = initial;
+				const iconUrl = this.showFavicons && typeof feed.favicon === 'string' ? feed.favicon : '';
+				if (iconUrl !== node.faviconUrl) {
+					node.faviconUrl = iconUrl;
+					if (iconUrl) { node.favicon.setAttribute('src', iconUrl); node.favicon.hidden = false; } else {
+						node.favicon.hidden = true;
+					}
+				} else if (!iconUrl) node.favicon.hidden = true;
 				const count = feed.unread ? String(feed.unread) : '';
 				if (node.count.textContent !== count) node.count.textContent = count;
 				if (node.dot.dataset.error !== String(feed.error)) node.dot.dataset.error = feed.error;
@@ -104,7 +124,7 @@ export class FeedTree {
 				if (group.feeds.children[feedIndex] !== node.row) group.feeds.insertBefore(node.row, group.feeds.children[feedIndex] || null);
 			}
 		}
-		if (structureChanged) this.filter(this.search, true);
+		if (structureChanged || this.hideRead) this.filter(this.search, true);
 	}
 
 	setExpanded(id, expanded) {
@@ -143,6 +163,11 @@ export class FeedTree {
 
 	matchingIds() { return this.filteredIds; }
 
+	setHideRead(hideRead) {
+		this.hideRead = Boolean(hideRead);
+		this.filter(this.search, true);
+	}
+
 	filter(value, force = false) {
 		value = value.trim().toLocaleLowerCase();
 		if (value === this.search && !force) return;
@@ -151,7 +176,8 @@ export class FeedTree {
 		this.search = value;
 		for (const group of this.groups.values()) group.visible = 0;
 		for (const node of this.nodes.values()) {
-			const hidden = !node.searchName.includes(value);
+			const hiddenByRead = this.hideRead && !value && node.unread === 0 && node.button.getAttribute('aria-current') !== 'page';
+			const hidden = hiddenByRead || !node.searchName.includes(value);
 			if (node.row.hidden !== hidden) node.row.hidden = hidden;
 			if (!hidden) this.groups.get(node.categoryId).visible++;
 		}

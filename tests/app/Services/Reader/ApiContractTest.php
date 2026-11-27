@@ -241,4 +241,23 @@ final class ApiContractTest extends TestCase {
 		}
 	}
 
+	public function testAscendingOrderUsesForwardContinuationAndRejectsInvalidOrder(): void {
+		$request = ApiContract::listing(['order' => 'ASC', 'cursor' => '9007199254740993'], ['max_page_size' => 10, 'max_search_chars' => 20]);
+		self::assertSame('ASC', $request['order']);
+		self::assertSame('9007199254740994', $request['continuationId']);
+		self::assertFalse($request['exhausted']);
+
+		$terminal = ApiContract::listing(['order' => 'ASC', 'cursor' => EntryPresenter::ENTRY_ID_MAX], ['max_page_size' => 10, 'max_search_chars' => 20]);
+		self::assertTrue($terminal['exhausted']);
+
+		foreach (['SIDEWAYS', ['ASC']] as $invalidOrder) {
+			try {
+				ApiContract::listing(['order' => $invalidOrder], ['max_page_size' => 10, 'max_search_chars' => 20]);
+				self::fail('Invalid order must be rejected');
+			} catch (ApiException $exception) {
+				self::assertSame('invalid_order', $exception->getMessage());
+			}
+		}
+	}
+
 }
